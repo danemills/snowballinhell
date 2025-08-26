@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Crokinole: Player's Starting Area in Quadrant 2 (Board Rotated 45°) - Puck Area Fixed</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      html, body {
+        width: 100vw; height: 100vh; margin: 0; padding: 0; overflow: hidden; background: #eee;
+      }
+      #board-wrap {
+        width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center;
+      }
+      #instructions {
+        position: absolute; left: 0; right: 0; top: 0;
+        text-align: center; font: 1.1em sans-serif; padding: 15px 0 0; z-index: 9;
+      }
+      canvas {
+        background: #f9e0b3; border-radius: 50%; box-shadow: 0 0 40px #c3a67d; touch-action: none; display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="board-wrap" style="position:relative;">
+      <div id="instructions">
+        <b>Crokinole</b> &mdash; Quadrant 2 (right) is green: drag the puck into the <span style="color:#4a7;font-weight:bold">green highlighted area</span> to place, then flick!
+      </div>
+      <canvas id="crokinole" width="800" height="800"></canvas>
+    </div>
+    <script>
+      const BOARD_RADIUS = 400;
+      const PUCK_RADIUS = 20;
+      const HOLE_RADIUS = PUCK_RADIUS;
+      const INNER_CIRCLE_RADIUS = 110 / 254 * BOARD_RADIUS;
+      const MIDDLE_CIRCLE_RADIUS = 166 / 254 * BOARD_RADIUS;
+      const OUTER_CIRCLE_RADIUS = 229 / 254 * BOARD_RADIUS;
+
+      const PEG_RADIUS = 8;
+      const PEG_COUNT = 8;
+      const PEG_DISTANCE = INNER_CIRCLE_RADIUS;
+
+      // Rotated board by 45°
+      const BOARD_ROTATION_DEG = 45;
+
+      // Quadrant 2 is from 90° to 180°, so the center is at 135°
+      const Q2_START_DEG = 90;
+      const Q2_END_DEG = 180;
+      const Q2_CENTER_DEG = (Q2_START_DEG + Q2_END_DEG) / 2; // 135°
+      const Q2_CENTER_RAD = Q2_CENTER_DEG * Math.PI / 180;
+
+      // Center for the number in quadrant 2 (drawn after board rotation)
+      const numberRadius = (OUTER_CIRCLE_RADIUS + MIDDLE_CIRCLE_RADIUS) / 2;
+      const number2Angle = Math.PI/2 + Math.PI/4;
+      const number2X = BOARD_RADIUS + Math.cos(number2Angle) * numberRadius;
+      const number2Y = BOARD_RADIUS + Math.sin(number2Angle) * numberRadius;
+
+      // The puck starts just to the right of the "2" (i.e. slightly closer to the outer edge)
+      // NOTE: We need to calculate the puck position in the board's original coordinate system
+      // to match the rotated quadrant 2.
+      const puckStartOffset = 48;
+      const puckStartRadius = numberRadius + puckStartOffset;
+      // The angle for quadrant 2 after board rotation is number2Angle, so use that
+      let puck = {
+        x: BOARD_RADIUS + Math.cos(number2Angle) * puckStartRadius,
+        y: BOARD_RADIUS + Math.sin(number2Angle) * puckStartRadius,
+        vx: 0, vy: 0, moving: false,
+        placing: true
+      };
+
+      let arrow = { show: false, startX: BOARD_RADIUS, startY: BOARD_RADIUS, endX: BOARD_RADIUS, endY: BOARD_RADIUS };
+
+      let animationRef = null;
+      const canvas = document.getElementById("crokinole");
+      const ctx = canvas.getContext("2d");
+
+      // Draw green placement area for quadrant 2 only (90° to 180° in ROTATED coordinates)
+      function drawPlacementArea() {
+        ctx.save();
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        // Quadrant 2 after rotation is 90° to 180° in the rotated system
+        const startAngle = (Q2_START_DEG * Math.PI / 180);
+        const endAngle   = (Q2_END_DEG * Math.PI / 180);
+        ctx.arc(BOARD_RADIUS, BOARD_RADIUS, OUTER_CIRCLE_RADIUS - PUCK_RADIUS, startAngle, endAngle, false);
+        ctx.arc(BOARD_RADIUS, BOARD_RADIUS, MIDDLE_CIRCLE_RADIUS + PUCK_RADIUS, endAngle, startAngle, true);
+        ctx.closePath();
+        ctx.fillStyle = "#4a7";
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.restore();
+      }
+
+      function drawBoard() {
+        ctx.save();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // ROTATE the board by BOARD_ROTATION_DEG
+        ctx.translate(BOARD_RADIUS, BOARD_RADIUS);
+        ctx.rotate(-BOARD_ROTATION_DEG * Math.PI / 180);
+        ctx.translate(-BOARD_RADIUS, -BOARD_RADIUS);
+
+        // Outer board
+        ctx.beginPath();
+        ctx.arc(BOARD_RADIUS, BOARD_RADIUS, BOARD_RADIUS, 0, 2 * Math.PI);
+        ctx.fillStyle = "#f9e0b3";
+        ctx.fill();
+
+        // Scoring circles
+        ctx.strokeStyle = "#222";
+        ctx.lineWidth = 2;
+        [OUTER_CIRCLE_RADIUS, MIDDLE_CIRCLE_RADIUS, INNER_CIRCLE_RADIUS].forEach(r => {
+          ctx.beginPath();
+          ctx.arc(BOARD_RADIUS, BOARD_RADIUS, r, 0, 2 * Math.PI);
+          ctx.stroke();
+        });
+
+        // Center hole (puck-sized)
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(BOARD_RADIUS, BOARD_RADIUS, HOLE_RADIUS, 0, 2 * Math.PI);
+        ctx.fillStyle = "#833";
+        ctx.shadowColor = "#555";
+        ctx.shadowBlur = 12;
+        ctx.fill();
+        ctx.restore();
+
+        // Draw pegs on inner ring
+        for (let i = 0; i < PEG_COUNT; i++) {
+          const angle = (Math.PI * 2 * i) / PEG_COUNT;
+          const pegX = BOARD_RADIUS + Math.cos(angle) * PEG_DISTANCE;
+          const pegY = BOARD_RADIUS + Math.sin(angle) * PEG_DISTANCE;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(pegX, pegY, PEG_RADIUS, 0, 2 * Math.PI);
+          ctx.fillStyle = "#c79b43";
+          ctx.shadowColor = "#000";
+          ctx.shadowBlur = 4;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(pegX - PEG_RADIUS/3, pegY - PEG_RADIUS/3, PEG_RADIUS/3, 0, 2 * Math.PI);
+          ctx.fillStyle = "#fff7d2";
+          ctx.shadowBlur = 0;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Quadrant lines: start at the middle ring, extend to the outer ring
+        ctx.strokeStyle = "#222";
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 4; i++) {
+          const angle = (Math.PI/2) * i;
+          ctx.beginPath();
+          ctx.moveTo(
+            BOARD_RADIUS + Math.cos(angle) * MIDDLE_CIRCLE_RADIUS,
+            BOARD_RADIUS + Math.sin(angle) * MIDDLE_CIRCLE_RADIUS
+          );
+          ctx.lineTo(
+            BOARD_RADIUS + Math.cos(angle) * OUTER_CIRCLE_RADIUS,
+            BOARD_RADIUS + Math.sin(angle) * OUTER_CIRCLE_RADIUS
+          );
+          ctx.stroke();
+        }
+
+        // Number quadrants 1-4, clockwise from top (after rotation)
+        for (let i = 0; i < 4; i++) {
+          const midAngle = (Math.PI/2) * i + Math.PI/4;
+          const r = (OUTER_CIRCLE_RADIUS + MIDDLE_CIRCLE_RADIUS) / 2;
+          const numX = BOARD_RADIUS + Math.cos(midAngle) * r;
+          const numY = BOARD_RADIUS + Math.sin(midAngle) * r;
+
+          ctx.save();
+          ctx.globalAlpha = 0.40;
+          ctx.font = "bold 48px sans-serif";
+          ctx.fillStyle = "#222";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.strokeStyle = "white";
+          ctx.lineWidth = 7;
+          ctx.strokeText(String(i+1), numX, numY);
+          ctx.fillText(String(i+1), numX, numY);
+          ctx.restore();
+        }
+
+        // Draw green placement area for player's quadrant
+        if (puck.placing) {
+          drawPlacementArea();
+        }
+
+        ctx.restore();
+      }
+
+      function drawPuckAndArrow() {
+        ctx.save();
+        // ROTATE puck and arrow coordinates
+        ctx.translate(BOARD_RADIUS, BOARD_RADIUS);
+        ctx.rotate(-BOARD_ROTATION_DEG * Math.PI / 180);
+        ctx.translate(-BOARD_RADIUS, -BOARD_RADIUS);
+
+        ctx.beginPath();
+        ctx.arc(puck.x, puck.y, PUCK_RADIUS, 0, 2 * Math.PI);
+        ctx.fillStyle = puck.placing ? "#4a7" : "#2a2a2a";
+        ctx.globalAlpha = puck.placing ? 0.7 : 1;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        if (arrow.show && !puck.placing) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(arrow.startX, arrow.startY);
+          ctx.lineTo(arrow.endX, arrow.endY);
+          ctx.strokeStyle = "#008cff";
+          ctx.lineWidth = 4;
+          ctx.stroke();
+
+          const dx = arrow.endX - arrow.startX;
+          const dy = arrow.endY - arrow.startY;
+          const angle = Math.atan2(dy, dx);
+          const headlen = 20;
+
+          ctx.beginPath();
+          ctx.moveTo(arrow.endX, arrow.endY);
+          ctx.lineTo(
+            arrow.endX - headlen * Math.cos(angle - Math.PI / 8),
+            arrow.endY - headlen * Math.sin(angle - Math.PI / 8)
+          );
+          ctx.moveTo(arrow.endX, arrow.endY);
+          ctx.lineTo(
+            arrow.endX - headlen * Math.cos(angle + Math.PI / 8),
+            arrow.endY - headlen * Math.sin(angle + Math.PI / 8)
+          );
+          ctx.strokeStyle = "#008cff";
+          ctx.lineWidth = 4;
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.restore();
+
+        if (puck.placing && !isValidPlacement(puck.x, puck.y)) {
+          ctx.save();
+          ctx.font = "18px sans-serif";
+          ctx.fillStyle = "#d00";
+          ctx.textAlign = "center";
+          ctx.fillText("Invalid position! Must be in highlighted area.", BOARD_RADIUS, BOARD_RADIUS + BOARD_RADIUS - 40);
+          ctx.restore();
+        }
+      }
+
+      // Placement rules: inside outer, outside middle, in quadrant 2 (90° to 180° in ROTATED coordinates)
+      function isValidPlacement(x, y) {
+        // Rotate point by BOARD_ROTATION_DEG to match rotated board
+        const dx = x - BOARD_RADIUS;
+        const dy = y - BOARD_RADIUS;
+        const theta = BOARD_ROTATION_DEG * Math.PI / 180;
+        // Board coordinates after unrotating
+        const ux = Math.cos(-theta) * dx + Math.sin(-theta) * dy + BOARD_RADIUS;
+        const uy = -Math.sin(-theta) * dx + Math.cos(-theta) * dy + BOARD_RADIUS;
+
+        // Now, calculate angle in ROTATED coordinates
+        const rx = ux - BOARD_RADIUS;
+        const ry = uy - BOARD_RADIUS;
+        const dist = Math.hypot(rx, ry);
+
+        if (dist > OUTER_CIRCLE_RADIUS - PUCK_RADIUS) return false;
+        if (dist < MIDDLE_CIRCLE_RADIUS + PUCK_RADIUS) return false;
+
+        let angle = Math.atan2(ry, rx) * 180 / Math.PI;
+        if (angle < 0) angle += 360;
+
+        // The puck center must be at least PUCK_RADIUS away from the quadrant boundaries
+        const boundaryBufferDeg = PUCK_RADIUS * 360/(2*Math.PI*(OUTER_CIRCLE_RADIUS - PUCK_RADIUS));
+        if (!(angle >= Q2_START_DEG + boundaryBufferDeg &&
+              angle <= Q2_END_DEG - boundaryBufferDeg)) return false;
+
+        // Must not touch quadrant lines
+        for (let i = 0; i < 4; i++) {
+          const lineAngle = (Math.PI/2) * i;
+          const lx1 = BOARD_RADIUS + Math.cos(lineAngle) * MIDDLE_CIRCLE_RADIUS;
+          const ly1 = BOARD_RADIUS + Math.sin(lineAngle) * MIDDLE_CIRCLE_RADIUS;
+          const lx2 = BOARD_RADIUS + Math.cos(lineAngle) * OUTER_CIRCLE_RADIUS;
+          const ly2 = BOARD_RADIUS + Math.sin(lineAngle) * OUTER_CIRCLE_RADIUS;
+
+          // Rotate line endpoints by BOARD_ROTATION_DEG to match the board's rotation
+          const lx1r = BOARD_RADIUS + Math.cos(theta) * (lx1 - BOARD_RADIUS) + Math.sin(theta) * (ly1 - BOARD_RADIUS);
+          const ly1r = BOARD_RADIUS - Math.sin(theta) * (lx1 - BOARD_RADIUS) + Math.cos(theta) * (ly1 - BOARD_RADIUS);
+          const lx2r = BOARD_RADIUS + Math.cos(theta) * (lx2 - BOARD_RADIUS) + Math.sin(theta) * (ly2 - BOARD_RADIUS);
+          const ly2r = BOARD_RADIUS - Math.sin(theta) * (lx2 - BOARD_RADIUS) + Math.cos(theta) * (ly2 - BOARD_RADIUS);
+
+          const num = Math.abs((lx2r - lx1r)*(ly1r - y) - (lx1r - x)*(ly2r - ly1r));
+          const denom = Math.hypot(lx2r - lx1r, ly2r - ly1r);
+          const distToLine = num / denom;
+          if (distToLine < PUCK_RADIUS + 2) return false;
+        }
+
+        // Must not touch any peg
+        for (let i = 0; i < PEG_COUNT; i++) {
+          const pegAngle = (Math.PI * 2 * i) / PEG_COUNT;
+          const pegX = BOARD_RADIUS + Math.cos(pegAngle) * PEG_DISTANCE;
+          const pegY = BOARD_RADIUS + Math.sin(pegAngle) * PEG_DISTANCE;
+          // Rotate peg by BOARD_ROTATION_DEG to match the board's rotation
+          const pxr = BOARD_RADIUS + Math.cos(theta) * (pegX - BOARD_RADIUS) + Math.sin(theta) * (pegY - BOARD_RADIUS);
+          const pyr = BOARD_RADIUS - Math.sin(theta) * (pegX - BOARD_RADIUS) + Math.cos(theta) * (pegY - BOARD_RADIUS);
+          if (Math.hypot(x - pxr, y - pyr) < PEG_RADIUS + PUCK_RADIUS + 2)
+            return false;
+        }
+
+        return true;
+      }
+
+      function draw() {
+        drawBoard();
+        drawPuckAndArrow();
+      }
+
+      function tick() {
+        if (!puck.moving) return;
+        let { x, y, vx, vy } = puck;
+        vx *= 0.98;
+        vy *= 0.98;
+        x += vx; y += vy;
+
+        if (Math.hypot(vx, vy) < 0.2) {
+          puck = { ...puck, vx: 0, vy: 0, moving: false, placing: true, x, y };
+          draw();
+          return;
+        }
+
+        const distFromCenter = Math.hypot(x - BOARD_RADIUS, y - BOARD_RADIUS);
+        if (distFromCenter > OUTER_CIRCLE_RADIUS - PUCK_RADIUS) {
+          const angle = Math.atan2(y - BOARD_RADIUS, x - BOARD_RADIUS);
+          x = BOARD_RADIUS + Math.cos(angle) * (OUTER_CIRCLE_RADIUS - PUCK_RADIUS);
+          y = BOARD_RADIUS + Math.sin(angle) * (OUTER_CIRCLE_RADIUS - PUCK_RADIUS);
+          const v = Math.hypot(vx, vy);
+          const normalAngle = angle;
+          const incomingAngle = Math.atan2(vy, vx);
+          const reflectAngle = 2 * normalAngle - incomingAngle + Math.PI;
+          vx = Math.cos(reflectAngle) * v * 0.6;
+          vy = Math.sin(reflectAngle) * v * 0.6;
+        }
+
+        // Stop if puck falls into center hole
+        if (Math.hypot(x - BOARD_RADIUS, y - BOARD_RADIUS) < HOLE_RADIUS - PUCK_RADIUS/2) {
+          puck = { x: BOARD_RADIUS, y: BOARD_RADIUS, vx: 0, vy: 0, moving: false, placing: true };
+          draw();
+          return;
+        }
+
+        // Bounce off pegs
+        for (let i = 0; i < PEG_COUNT; i++) {
+          const angle = (Math.PI * 2 * i) / PEG_COUNT;
+          const pegX = BOARD_RADIUS + Math.cos(angle) * PEG_DISTANCE;
+          const pegY = BOARD_RADIUS + Math.sin(angle) * PEG_DISTANCE;
+          const dist = Math.hypot(x - pegX, y - pegY);
+          if (dist < PEG_RADIUS + PUCK_RADIUS) {
+            const nx = (x - pegX) / dist;
+            const ny = (y - pegY) / dist;
+            x = pegX + nx * (PEG_RADIUS + PUCK_RADIUS);
+            y = pegY + ny * (PEG_RADIUS + PUCK_RADIUS);
+            const dot = vx * nx + vy * ny;
+            vx = vx - 2 * dot * nx;
+            vy = vy - 2 * dot * ny;
+            vx *= 0.6; vy *= 0.6;
+          }
+        }
+
+        puck = { ...puck, x, y, vx, vy, moving: true, placing: false };
+        draw();
+        animationRef = requestAnimationFrame(tick);
+      }
+
+      draw();
+
+      // Input coordinates must be rotated for puck drag and placement logic
+      function getMousePos(e) {
+        const rect = canvas.getBoundingClientRect();
+        let clientX, clientY;
+        if (e.touches) {
+          clientX = e.touches[0].clientX; clientY = e.touches[0].clientY;
+        } else {
+          clientX = e.clientX; clientY = e.clientY;
+        }
+        // Rotate mouse by +BOARD_ROTATION_DEG to match rotated board
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        const cx = BOARD_RADIUS, cy = BOARD_RADIUS;
+        const dx = x - cx, dy = y - cy;
+        const theta = -BOARD_ROTATION_DEG * Math.PI / 180;
+        const rx = cx + Math.cos(theta) * dx + Math.sin(theta) * dy;
+        const ry = cy - Math.sin(theta) * dx + Math.cos(theta) * dy;
+        return { x: rx, y: ry };
+      }
+
+      let draggingPuck = false;
+
+      function handleDown(e) {
+        const { x, y } = getMousePos(e);
+        const dist = Math.hypot(x - puck.x, y - puck.y);
+        if (puck.placing && dist < PUCK_RADIUS * 1.2) {
+          draggingPuck = true;
+        } else if (!puck.placing && !puck.moving && dist < PUCK_RADIUS * 1.5) {
+          arrow.show = true;
+          arrow.startX = puck.x; arrow.startY = puck.y;
+          arrow.endX = x; arrow.endY = y;
+          draw();
+        }
+      }
+
+      function handleMove(e) {
+        const { x, y } = getMousePos(e);
+        if (draggingPuck && puck.placing) {
+          puck.x = x; puck.y = y;
+          draw();
+        } else if (arrow.show && !puck.placing) {
+          arrow.endX = x; arrow.endY = y;
+          draw();
+        }
+      }
+
+      function handleUp(e) {
+        if (draggingPuck && puck.placing) {
+          draggingPuck = false;
+          // Validate placement
+          if (isValidPlacement(puck.x, puck.y)) {
+            puck.placing = false;
+            draw();
+          } else {
+            puck.x = BOARD_RADIUS + Math.cos(number2Angle) * puckStartRadius;
+            puck.y = BOARD_RADIUS + Math.sin(number2Angle) * puckStartRadius;
+            draw();
+          }
+          return;
+        }
+
+        if (arrow.show && !puck.placing) {
+          const dx = arrow.endX - arrow.startX;
+          const dy = arrow.endY - arrow.startY;
+          const strength = Math.min(Math.hypot(dx, dy), 200) / 10;
+          const angle = Math.atan2(dy, dx);
+          puck.vx = Math.cos(angle) * strength;
+          puck.vy = Math.sin(angle) * strength;
+          puck.moving = true;
+          arrow.show = false;
+          draw();
+          if (!animationRef) animationRef = requestAnimationFrame(tick);
+        }
+      }
+
+      canvas.addEventListener("mousedown", handleDown);
+      canvas.addEventListener("mousemove", handleMove);
+      canvas.addEventListener("mouseup", handleUp);
+      canvas.addEventListener("mouseleave", () => { draggingPuck = false; arrow.show = false; });
+
+      canvas.addEventListener("touchstart", function (e) { handleDown(e); e.preventDefault(); });
+      canvas.addEventListener("touchmove", function (e) { handleMove(e); e.preventDefault(); });
+      canvas.addEventListener("touchend", function (e) { handleUp(e); e.preventDefault(); draggingPuck = false; arrow.show = false; });
+    </script>
+  </body>
+</html>
